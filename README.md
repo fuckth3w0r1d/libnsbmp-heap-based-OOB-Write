@@ -17,6 +17,7 @@ NetSurf 的 BMP 解码库 libnsbmp 用 32 位无符号算术计算行跨距，�
     ├── docker-compose.yml
     ├── Dockerfile
     └── exp/
+        ├── crash.py
         └── exp.py
 ```
 
@@ -26,6 +27,7 @@ NetSurf 的 BMP 解码库 libnsbmp 用 32 位无符号算术计算行跨距，�
 | `docs/REPORT_EN.md` | 英文分析报告 |
 | `poc/Dockerfile` | Debian i386 镜像，安装 `netsurf-fb` 与 `python3` |
 | `poc/docker-compose.yml` | 单容器编排 |
+| `poc/exp/crash.py` | 最小崩溃 PoC：74 字节 BMP，解码时进程收到 SIGSEGV |
 | `poc/exp/exp.py` | 生成载荷、启动本地 HTTP 服务并按 PIE 基址逐个尝试 |
 
 ## 复现命令
@@ -43,6 +45,16 @@ docker compose exec target python3 /opt/poc/exp/exp.py
 ```text
 SUCCESS attempt=334 base=0x565a3000
 uid=0(root) gid=0(root) groups=0(root)
+```
+
+仅证明越界写（netsurf-fb 收到 SIGSEGV）：
+
+```sh
+docker compose exec target python3 /opt/poc/exp/crash.py
+```
+
+```text
+netsurf-fb exit=-11
 ```
 
 执行其他命令：
