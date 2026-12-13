@@ -1,0 +1,4 @@
+services:
+  target:
+    build: .
+    container_name: netsurf-poc

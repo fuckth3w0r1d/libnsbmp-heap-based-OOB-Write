@@ -1,67 +1,58 @@
-# NetSurf libnsbmp heap out-of-bounds write
+# NetSurf libnsbmp 堆越界写漏洞
 
-libnsbmp is the BMP decoder bundled with NetSurf. The row stride is computed in 32-bit unsigned
-arithmetic, so a BMP whose width is close to `INT32_MAX` makes the multiply wrap. The decoder then
-writes pixel rows past the allocated buffer, and on the tested packages those dwords land on heap
-objects and are turned into code execution inside the browser process.
+## 漏洞概述
 
-| Defect | Location | Effect |
-| --- | --- | --- |
-| Wrapped row stride | `libnsbmp/src/libnsbmp.c:533` | `swidth = sizeof(uint32_t) * width` wraps for width `>= 0x40000000`, so rows advance by a small stride while the loop writes `width` dwords |
-| Bounds check uses the wrapped value | `libnsbmp/src/libnsbmp.c:552` | `data + 4 * width > end` wraps too, so the image is never rejected |
-| Arbitrary dword write | `libnsbmp/src/libnsbmp.c:559-570` | with identity BITFIELDS masks, `scanline[x] |= word & mask` is a controlled 32-bit write onto zeroed heap |
+NetSurf 的 BMP 解码库 libnsbmp 用 32 位无符号算术计算行跨距，宽度接近 `INT32_MAX` 的 BMP 使乘法回绕，解码循环把像素写到分配的缓冲区之外；越界写覆盖堆上的图形表面对象，在 Debian i386 包上导致浏览器进程内的任意命令执行。
 
-## Affected versions
+## 目录结构
 
-| Distribution | Package | Status |
-| --- | --- | --- |
-| Debian 13 trixie | `netsurf-fb 3.11-2` | affected, verified end to end |
-| Debian 12 bookworm | `netsurf-fb 3.10-1+b3` | affected, verified end to end |
-| Debian sid/forky | `netsurf 3.11-4` | same unfixed code, not verified end to end |
+```text
+.
+├── README.md
+├── docs/
+│   ├── REPORT_ZH.md
+│   ├── REPORT_EN.md
+│   └── poc-trixie.png
+└── poc/
+    ├── docker-compose.yml
+    ├── Dockerfile
+    └── exp/
+        └── exp.py
+```
 
-`netsurf-gtk` in both releases links the same libnsbmp code and is affected as well. Upstream
-libnsbmp 0.1.7 (commit `3e54099`) and current master still contain the code.
+| 路径 | 说明 |
+| --- | --- |
+| `docs/REPORT_ZH.md` | 中文分析报告：概述、影响版本、根因、利用分析、修复建议 |
+| `docs/REPORT_EN.md` | 英文分析报告 |
+| `poc/Dockerfile` | Debian i386 镜像，安装 `netsurf-fb` 与 `python3` |
+| `poc/docker-compose.yml` | 单容器编排 |
+| `poc/exp/exp.py` | 生成载荷、启动本地 HTTP 服务并按 PIE 基址逐个尝试 |
 
-Bookworm writes `:533` as `bmp->bitmap_callbacks.bitmap_get_bpp(bmp->bitmap) * bmp->width` instead
-of `sizeof(uint32_t)`; the framebuffer frontend's `bitmap_get_bpp` always returns 4, so the wrap
-condition is the same.
+## 复现命令
 
-## Reproduce
-
-Docker and Docker Compose, no 32-bit toolchain on the host.
+宿主机只需 Docker，不需要 32 位工具链。
 
 ```sh
-sh poc-trixie/run.sh                              # Debian 13
-sh poc-bookworm/run.sh                            # Debian 12
-CMD='id > /tmp/win.txt' sh poc-trixie/run.sh      # arbitrary command
+cd poc
+docker compose up -d --build
+docker compose exec target python3 /opt/poc/exp/exp.py
 ```
 
-Each script builds the image from the distribution archive, serves the payload over HTTP inside the
-container, and points `netsurf-fb` at a page that answers with a 302 redirect to the BMP. The
-browser process runs the command and the script prints the result:
+命中时输出 PIE 基址与被执行的命令结果：
 
-```
-SUCCESS attempt=101 base=0x565ba000
+```text
+SUCCESS attempt=334 base=0x565a3000
 uid=0(root) gid=0(root) groups=0(root)
 ```
 
-The PIE base is guessed from 256 page-aligned candidates. A wrong guess crashes the browser process;
-a correct one runs the command.
+执行其他命令：
 
-trixie:
+```sh
+docker compose exec target python3 /opt/poc/exp/exp.py --cmd 'id > /tmp/win.txt'
+```
 
-![poc-trixie](img/poc-trixie.png)
+`--cmd` 指定的命令需要写 `/tmp/win.txt`，脚本以该文件作为命中标记。清理环境：
 
-bookworm:
-
-![poc-bookworm](img/poc-bookworm.png)
-
-## Contents
-
-| Path | Description |
-| --- | --- |
-| `docs/report.md` | Root cause, affected versions, exploit analysis, suggested fix |
-| `docs/report-en.md` | English version |
-| `poc-trixie/` | Debian 13 image, HTTP server and payload generator |
-| `poc-bookworm/` | Debian 12 image, HTTP server and payload generator |
-| `img/` | Screenshots of successful runs |
+```sh
+docker compose down -v
+```

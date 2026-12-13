@@ -1,5 +1,0 @@
-services:
-  target:
-    build: .
-    image: netsurf-poc-bookworm
-    container_name: netsurf-target-bookworm

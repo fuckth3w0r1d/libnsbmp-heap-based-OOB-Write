@@ -1,5 +1,0 @@
-services:
-  target:
-    build: .
-    image: netsurf-poc-trixie
-    container_name: netsurf-target-trixie
