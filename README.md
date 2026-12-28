@@ -1,6 +1,8 @@
 # NetSurf libnsbmp heap out-of-bounds write
 
-https://bugs.netsurf-browser.org/mantis/view.php?id=2931
+Check out [this upstream bug report](https://bugs.netsurf-browser.org/mantis/view.php?id=2931) to follow how the issue was reported and fixed upstream.
+
+Detailed analysis: [中文报告](docs/REPORT_ZH.md) | [English report](docs/REPORT_EN.md)
 
 ## Vulnerability Overview
 
