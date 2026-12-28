@@ -2,70 +2,64 @@
 
 ## Overview
 
-libnsbmp is the BMP decoder used by NetSurf. It computes the row stride in 32-bit unsigned arithmetic, so an image whose width is close to `INT32_MAX` makes the multiplication wrap and the decode loop writes pixels past the allocated buffer. The out-of-bounds dwords land on graphics surface objects on the heap, and on the Debian i386 packages this becomes arbitrary command execution inside the browser process.
+libnsbmp is the BMP decoder used by NetSurf. It computes the row stride in 32-bit unsigned arithmetic, so an image whose width is close to `INT32_MAX` wraps the multiplication and the decode loop writes pixels past the allocated buffer. The overwrite corrupts graphics surface objects on the heap and, in the 32-bit `netsurf-fb` packages, leads to command execution inside the browser process.
 
 ## Affected Versions
 
-| Distribution | Package | Status |
+| Component | Version | Status |
 | --- | --- | --- |
-| Debian 13 trixie | `netsurf-fb 3.11-2` | affected, verified end to end |
-| Debian 12 bookworm | `netsurf-fb 3.10-1+b3` | affected, same unfixed code; the out-of-bounds write still crashes the process on the current image, the code-execution payload needs re-measuring for it |
-| Debian sid/forky | `netsurf 3.11-4` | same unfixed code, not verified end to end |
+| libnsbmp | 0.1.7 and earlier (`release/0.1.7`, commit `77ce1da`) | affected |
+| libnsbmp | 0.1.8 (`release/0.1.8`, commit `9216e8b`) | fixed |
+| NetSurf | 3.11 | affected |
+| NetSurf | 3.10 | affected |
 
-`netsurf-gtk` in both releases links the same libnsbmp code and is affected as well. Upstream libnsbmp 0.1.7 (commit `3e54099`) and current master still contain the code, with no fix available. `poc/` builds the trixie package.
+Tested builds: `netsurf-fb 3.11-2` and `3.10-1+b3` on i386.
 
 ## Root Cause
 
-The width from the file header is used directly in the stride computation (`libnsbmp/src/libnsbmp.c:533`, `:537`):
+In `libnsbmp/src/libnsbmp.c`, `bmp_decode_rgb32` computes the row stride in 32-bit unsigned arithmetic (`:533`):
 
 ```c
-swidth = sizeof(uint32_t) * bmp->width;              /* uint32_t, wraps for width >= 0x40000000 */
-bottom = top + (uint64_t)swidth * (bmp->height - 1);
+swidth = sizeof(uint32_t) * bmp->width;
 ```
 
-`swidth` is a `uint32_t`, so `4 * width` wraps to a small value once it exceeds 32 bits. Row addresses advance by the wrapped `swidth` (`:554-557`), while the inner loop still writes `bmp->width` dwords per row (`:559-570`), walking past the end of the buffer. The per-row data check (`:552`) uses the same 32-bit product:
+`swidth` is a `uint32_t`; for width `0x40000000` or larger, `4 * width` wraps to a small value. Row addresses advance by the wrapped value while the inner loop still writes `bmp->width` dwords per row (`:559-570`). The per-row data check (`:552`) uses the same 32-bit product and wraps as well:
 
 ```c
-if (data + 4 * bmp->width > end)                    /* wraps as well, so the image is not rejected */
+if (data + 4 * bmp->width > end)
+        return BMP_INSUFFICIENT_DATA;
 ```
 
-The same pattern appears in seven decoders:
+The same expression appears in `bmp_decode_rgb32`, `bmp_decode_rgb24`, `bmp_decode_rgb16`, `bmp_decode_rgb`, `bmp_decode_mask`, `bmp_decode_rle8` and `bmp_decode_rle4`.
 
-| Function | Line | Function | Line |
-| --- | --- | --- | --- |
-| `bmp_decode_rgb32` | `:533` | `bmp_decode_rgb24` | `:615` |
-| `bmp_decode_rgb16` | `:686` | `bmp_decode_rgb` | `:780` |
-| `bmp_decode_mask` | `:845` | `bmp_decode_rle8` | `:900` |
-| `bmp_decode_rle4` | `:1054` | | |
+`bmp_info_header_parse` accepts a negative height: it sets `bmp->reversed` and negates the height or clamps it to `INT32_MAX`, so the loop can write upward from the buffer. With BITFIELDS masks `0xff`, `0xff00`, `0xff0000` and `0xff000000`, each pixel dword is ORed into the destination, which on zeroed heap memory amounts to writing an arbitrary 32-bit value. The bitmap buffer is allocated by the caller from width and height; on 32-bit builds `width * height * 4` wraps to a tiny size as well, and the decode loop then writes past it.
 
-The header is parsed by `bmp_info_header_parse` (`:84`). A negative height sets `bmp->reversed` at `:198` and is negated or clamped to `INT32_MAX` at `:200-204`, so `bmp->height` can reach `2^31-1` and rows are written upward from the buffer. The `mask[3] == 0` check that sets opaque is at `:302`. With BITFIELDS masks `0xff`, `0xff00`, `0xff0000` and `0xff000000`, every pixel dword is ORed into the destination, which on zeroed heap memory amounts to a controlled 32-bit write.
+The defect is that the stride, the bounds check and the write count share one 32-bit width, and the wrapped value no longer agrees with the other two.
 
-The defect is that the stride, the bounds check and the loop count all share one 32-bit width, and the wrapped value no longer agrees with the other two. Line numbers follow the trixie netsurf 3.11-2 source (<https://sources.debian.org/src/netsurf/3.11-2/libnsbmp/src/libnsbmp.c/>); bookworm 3.10-1+b3 has the same lines, but its `:533` reads `bmp->bitmap_callbacks.bitmap_get_bpp(bmp->bitmap) * bmp->width`, and the framebuffer frontend's `bitmap_get_bpp` always returns 4, so the wrap condition is identical.
-
-The browser hands the image to the BMP content handler: `nsbmp_redraw` (`content/handlers/image/bmp.c:186`) calls `bmp_decode` (`:1263`) on the first paint, which parses the header through `bmp_analyse` (`:1226`) and enters the decode loop where the out-of-bounds write happens. Page content rendering and history-thumbnail rendering both reach it, so visiting a page that contains the image is enough.
+The browser decodes the image on its first paint through the BMP content handler: `bmp_decode` parses the header via `bmp_analyse` and enters the loop above, so visiting a page containing the image is enough to trigger it.
 
 ## Exploitation Analysis
 
-1. Input path: the browser loads an attacker page that answers with a 302 redirect to the malicious BMP; the content handler decodes it on the first paint and enters the out-of-bounds write.
-2. Write primitive: the image declares width 1 and height `-0x40000001`, so `bmp->reversed` is set and the loop sweeps dword by dword upward from the buffer; identity BITFIELDS masks make every swept dword take the payload value. The per-row data check wraps and does not reject the image.
-3. Target object: the graphics surface objects allocated after the decoded buffer hold plotter table pointers. The payload ORs such a pointer with `0x180` so it points at a known-zero heap area, and lays a replacement table there: every slot copies the original entry except slot 10 (bitmap drawing), which becomes a stack pivot, because the redirect path uses the same table before it reaches the bitmap call.
-4. Hijack point: the hijacked indirect call is `nsfb_plot_copy` (libnsfb `src/plot/api.c:162`), entered from `framebuffer_plot_bitmap` (`frontends/framebuffer/framebuffer.c:336`); the stack then pivots into the ROP chain placed by the payload.
-5. Bypassing mitigations: the target is a PIE with full RELRO and BIND_NOW, and the binary contains no `int 0x80` or `syscall` instruction, so shellcode and direct system calls are unavailable. The chain first writes the command string into `.bss` four bytes at a time, then reads the resolved `fopen` pointer from the GOT, adds the `system - fopen` delta of the same libc build to obtain `system`, and calls it with the command string.
-6. No heap address required: the payload needs the PIE base and the given relative heap layout only; the latter is reproducible for a fixed build and load path.
-7. ASLR: the i386 PIE base has 8 bits of entropy, 256 page-aligned candidates. `poc/exp/exp.py` generates a payload per candidate and starts one `netsurf-fb` per attempt; a correct guess executes the command, a wrong one crashes the process, so a miss is a remote denial of service and repeated visits accumulate the probability.
-8. Verified: on the Debian `netsurf-fb` 3.11-2 package (i386, ASLR enabled) `exp.py` makes the browser process run `id`, with root privileges inside the container; this run succeeded on attempt 335 with base `0x565a3000`.
+1. Input: the browser loads an attacker page that answers with a 302 redirect to the malicious BMP; the content handler decodes it on the first paint and enters the out-of-bounds write.
+2. Write primitive: width 1 and height `-0x40000001` set `bmp->reversed`, so the loop sweeps upward from the buffer one dword at a time; identity BITFIELDS masks make every swept dword take the payload value. The wrapped check does not reject the image.
+3. Target object: the graphics surface objects after the decoded buffer hold a plotter table pointer. The payload ORs the pointer with `0x180` so it points at a known-zero heap area, and places a replacement table there: slot 10 (bitmap drawing) becomes a stack pivot, while the other slots copy the original entries used by the redirect path before the bitmap call.
+4. Hijack: `framebuffer_plot_bitmap` reaches that slot through `nsfb_plot_copy` in libnsfb; the stack pivots into the ROP chain laid out by the payload.
+5. Bypassing mitigations: the target is a PIE with full RELRO and BIND_NOW and has no `int 0x80` or `syscall` instruction, so shellcode and direct system calls are unavailable. The chain writes the command string into `.bss` four bytes at a time, reads the resolved `fopen` pointer from the GOT, adds the `system - fopen` delta of the same libc build to obtain `system`, and calls it with the command string.
+6. ASLR: the i386 PIE base has 8 bits of entropy, 256 page-aligned candidates. The script generates a payload per candidate base and starts one `netsurf-fb` each; a correct guess executes the command, a wrong one crashes the process, and repeated visits accumulate the probability. The payload needs only the PIE base and a fixed relative heap layout, not a heap address.
+7. Verified: on `netsurf-fb 3.11-2` (i386, ASLR enabled) the command `id` runs with root privileges inside the container.
 
 ![trixie](poc-trixie.png)
 
 ## Remediation
 
-Compute the stride and the bounds check in 64-bit arithmetic, in all seven decoders:
+Upgrade to libnsbmp 0.1.8 (official fix commit `9ca0372`). The fix adds dimension limits in `bmp_info_header_parse` and at the entry of `bmp_decode`; images beyond the limits are rejected with `BMP_DATA_ERROR`:
 
 ```c
-uint64_t swidth = (uint64_t)4 * bmp->width;
-if ((uint64_t)(end - data) < (uint64_t)4 * bmp->width)
-        return BMP_INSUFFICIENT_DATA;
-scanline = (void *)(top + (uint64_t)y * swidth);
-```
+#define BMP_MAX_DIMENSION 4096
+#define BMP_MAX_PIXELS (3840*2160)
 
-Alternatively, reject any image whose `4 * width` does not fit in 32 bits while parsing the header, together with a width limit that matches the height and the allocation size. Widening the `bottom` multiply alone is not a fix: `swidth` stays 32-bit and row addresses still advance by the wrapped value.
+if (bmp->width > BMP_MAX_DIMENSION || bmp->height > BMP_MAX_DIMENSION ||
+        bmp->width * bmp->height > BMP_MAX_PIXELS) {
+        return BMP_DATA_ERROR;
+}
+```
