@@ -48,8 +48,6 @@ if (data + 4 * bmp->width > end)
 6. ASLR：i386 PIE 基址只有 8 位熵，即 256 个页对齐候选。脚本按候选基址逐个生成载荷并各启动一次 `netsurf-fb`；猜中时执行命令，猜错时进程崩溃，重复访问累积成功概率。载荷只需 PIE 基址与固定的堆相对布局，不需要堆地址。
 7. 实测：在 `netsurf-fb 3.11-2`（i386，ASLR 开启）上执行 `id`，容器内权限为 root。
 
-![trixie](poc-trixie.png)
-
 ## 修复建议
 
 升级到 libnsbmp 0.1.8（官方修复 commit `9ca0372`）。修复在 `bmp_info_header_parse` 与 `bmp_decode` 入口加入尺寸限制，超限的图像返回 `BMP_DATA_ERROR`：

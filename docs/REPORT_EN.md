@@ -48,8 +48,6 @@ The browser decodes the image on its first paint through the BMP content handler
 6. ASLR: the i386 PIE base has 8 bits of entropy, 256 page-aligned candidates. The script generates a payload per candidate base and starts one `netsurf-fb` each; a correct guess executes the command, a wrong one crashes the process, and repeated visits accumulate the probability. The payload needs only the PIE base and a fixed relative heap layout, not a heap address.
 7. Verified: on `netsurf-fb 3.11-2` (i386, ASLR enabled) the command `id` runs with root privileges inside the container.
 
-![trixie](poc-trixie.png)
-
 ## Remediation
 
 Upgrade to libnsbmp 0.1.8 (official fix commit `9ca0372`). The fix adds dimension limits in `bmp_info_header_parse` and at the entry of `bmp_decode`; images beyond the limits are rejected with `BMP_DATA_ERROR`:
