@@ -44,6 +44,8 @@ SUCCESS attempt=334 base=0x565a3000
 uid=0(root) gid=0(root) groups=0(root)
 ```
 
+![](./run.png)
+
 Out-of-bounds write only:
 
 ```sh
